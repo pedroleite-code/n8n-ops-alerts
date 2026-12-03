@@ -1,0 +1,287 @@
+{
+  "name": "Flow A - Proactive delay notice",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "152a9485-eb96-4042-afea-b0c0413d5c78",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "url": "https://github.com/pedroleite-code/olist-late-delivery-prediction/releases/download/v1.0/test_risk_scores.csv",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        224,
+        0
+      ],
+      "id": "b3cbeaef-a4a1-4ab1-93c5-24a6493359f8",
+      "name": "Download risk file"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flow A, step 1: parse the risk file and select the flagged orders of the current simulated week (D1).\nconst FLAG_THRESHOLD = 0.9; // capacity rule: weekly_risk_percentile above 0.9\nconst EXPECTED_ROWS = 12507; // docs/input_checks.txt\nconst EXPECTED_HEADER =\n  'order_id,purchase_ts,purchase_week,customer_state,risk_score,notified_fixed_cutoff,weekly_risk_percentile';\n\n// The file has no quoted fields, so a plain split by comma is enough (header checked below).\nconst text = $input.first().json.data.replace(/^\\uFEFF/, '');\nconst lines = text.trim().split(/\\r?\\n/);\nif (lines[0] !== EXPECTED_HEADER) throw new Error('Unexpected header: ' + lines[0]);\n\nconst rows = lines.slice(1).map((line) => {\n  const [order_id, purchase_ts, purchase_week, customer_state, risk_score, , weekly_risk_percentile] = line.split(',');\n  return {\n    order_id,\n    purchase_ts,\n    purchase_week,\n    customer_state,\n    risk_score: Number(risk_score),\n    weekly_risk_percentile: Number(weekly_risk_percentile),\n  };\n});\nif (rows.length !== EXPECTED_ROWS) throw new Error(`Expected ${EXPECTED_ROWS} rows, got ${rows.length}`);\n\n// Simulated clock: the cursor is the index of the next purchase week to process.\n// It is saved only by production executions and is advanced by the last node, after the email is sent.\nconst weeks = [...new Set(rows.map((r) => r.purchase_week))].sort();\nconst staticData = $getWorkflowStaticData('global');\nconst cursor = staticData.weekIndex ?? 0;\nif (cursor >= weeks.length) return []; // every week already processed: stop without sending\n\nconst week = weeks[cursor];\nconst weekRows = rows.filter((r) => r.purchase_week === week);\nconst flagged = weekRows\n  .filter((r) => r.weekly_risk_percentile > FLAG_THRESHOLD)\n  .sort((a, b) => b.risk_score - a.risk_score);\n\n// Flagged orders by customer state; ties broken alphabetically so the top five is deterministic.\nconst byState = {};\nfor (const r of flagged) byState[r.customer_state] = (byState[r.customer_state] || 0) + 1;\nconst topStates = Object.entries(byState)\n  .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))\n  .slice(0, 5)\n  .map(([state, count]) => ({ state, count }));\n\nconst weekEnd = new Date(week + 'T00:00:00Z');\nweekEnd.setUTCDate(weekEnd.getUTCDate() + 6);\n\nreturn [{\n  json: {\n    week_index: cursor + 1,\n    n_weeks: weeks.length,\n    week_start: week,\n    week_end: weekEnd.toISOString().slice(0, 10),\n    n_orders: weekRows.length,\n    n_flagged: flagged.length,\n    n_states: Object.keys(byState).length,\n    top_states: topStates,\n    flagged_orders: flagged.map((r) => ({\n      order_id: r.order_id,\n      purchase_ts: r.purchase_ts,\n      customer_state: r.customer_state,\n      risk_score: r.risk_score,\n      weekly_risk_percentile: r.weekly_risk_percentile,\n    })),\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "36313439-b1de-47b9-b648-05500bc67a2d",
+      "name": "Select week"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flow A, step 2: compute the facts the model may use and build its prompt (D1, D2).\n// Every value is computed here; the model sees the values for context but writes only placeholders.\nconst week = $input.first().json;\n\nconst STATE_NAMES = {\n  AC: 'Acre', AL: 'Alagoas', AM: 'Amazonas', AP: 'Amapa', BA: 'Bahia', CE: 'Ceara',\n  DF: 'Distrito Federal', ES: 'Espirito Santo', GO: 'Goias', MA: 'Maranhao', MG: 'Minas Gerais',\n  MS: 'Mato Grosso do Sul', MT: 'Mato Grosso', PA: 'Para', PB: 'Paraiba', PE: 'Pernambuco',\n  PI: 'Piaui', PR: 'Parana', RJ: 'Rio de Janeiro', RN: 'Rio Grande do Norte', RO: 'Rondonia',\n  RR: 'Roraima', RS: 'Rio Grande do Sul', SC: 'Santa Catarina', SE: 'Sergipe', SP: 'Sao Paulo',\n  TO: 'Tocantins',\n};\n\nconst facts = [\n  { key: 'week_index', meaning: 'number of the simulated week', value: String(week.week_index) },\n  { key: 'n_weeks', meaning: 'total number of simulated weeks', value: String(week.n_weeks) },\n  { key: 'week_start', meaning: 'first day of the purchase week', value: week.week_start },\n  { key: 'week_end', meaning: 'last day of the purchase week', value: week.week_end },\n  { key: 'n_orders', meaning: 'orders placed in the week', value: week.n_orders.toLocaleString('en-US') },\n  { key: 'n_flagged', meaning: 'orders flagged in the week (top tenth of risk scores)', value: week.n_flagged.toLocaleString('en-US') },\n  { key: 'n_states', meaning: 'customer states with at least one flagged order', value: String(week.n_states) },\n  { key: 'top_states_list', meaning: 'up to five states with the largest numbers of flagged orders, with counts, already formatted', value: week.top_states.map((s) => `${s.state} (${s.count})`).join(', ') },\n];\n\n// The leading state is a fact only when it is unique (no tie for first place).\nconst [first, second] = week.top_states;\nconst hasTopState = first && (!second || first.count > second.count);\nif (hasTopState) {\n  facts.push(\n    { key: 'top_state_name', meaning: 'the state with the largest number of flagged orders, name and code', value: `${STATE_NAMES[first.state]} (${first.state})` },\n    { key: 'top_state_share', meaning: 'flagged orders of that state out of all flagged orders', value: `${first.count} of ${week.n_flagged}` },\n  );\n}\n\nconst REQUIRED = ['n_orders', 'n_flagged', 'week_start', 'week_end', 'top_states_list'];\nconst factLines = facts.map((f) => `{{${f.key}}} = ${f.meaning} (this week: ${f.value})`).join('\\n');\nconst topRule = hasTopState\n  ? `You may name only one state outside the placeholders: ${STATE_NAMES[first.state]} (${first.state}). You may say that it is the state with the largest number of flagged orders, using {{top_state_share}}; do not call this a concentration.`\n  : 'Two states tie for the largest number of flagged orders. Do not name any state outside {{top_states_list}}.';\n\nconst prompt = `Write the body of a weekly operations email in English, in plain text, with at most 130 words and two short paragraphs.\n\nContext: an operations team receives, every week, the list of orders that a delay-risk model ranked in the top tenth of risk scores for that purchase week. The list is attached as a CSV file. The model is weak, so the list shows where the model points, not where delays happen.\n\nFacts for this week. Each line gives a placeholder, its meaning and its value. You see the values only to understand the week; in the email, write every value only as its placeholder, exactly as shown:\n${factLines}\n\nParagraph 1: say which purchase week the list covers, how many orders were placed and how many are flagged, and give the flagged orders by customer state with {{top_states_list}}. You may add one sentence naming the state with the largest number of flagged orders.\nParagraph 2: recommend sending a proactive delay notice to the customers in the attached list, and state that the review survey is sent only after delivery.\n\nYou must use ${REQUIRED.map((k) => `{{${k}}}`).join(', ')}.\n\nStrict rules:\n- Never write a digit, and never write a number in words.\n- ${topRule}\n- Do not calculate, compare with other weeks, rank beyond the facts given or predict delays.\n- Do not use these words: most, majority, few, several, many, more, less, higher, lower, increase, decrease, than, versus, compared, half, double, percent.\n- Do not explain causes and do not use the words because, due, cause, leads or results.\n- Do not mention model accuracy; that sentence is added separately.\n- Return only the email body, with no subject line, greeting or signature.`;\n\nreturn [{\n  json: {\n    prompt,\n    values: Object.fromEntries(facts.map((f) => [f.key, f.value])),\n    required: REQUIRED,\n    allowed_state: hasTopState ? first.state : null,\n    state_names: STATE_NAMES,\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "8e00e152-b931-4609-9ad8-4170062c8db6",
+      "name": "Prepare facts"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        896,
+        0
+      ],
+      "id": "83409cc2-7f4f-4907-88e0-f5caf79ed470",
+      "name": "Basic LLM Chain"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        176
+      ],
+      "id": "82788657-d68f-4ef1-b95d-f850ae512fdb",
+      "name": "Draft text (Gemini)",
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Gemini API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flow A, step 4: check the model's text, fall back to a fixed template if needed,\n// then fill the placeholders with values computed by code (D1, D2).\nconst facts = $('Prepare facts').first().json;\nconst values = facts.values;\n\n// Number words, quantifiers, comparatives and causal words the model may not use.\nconst BANNED = [\n  'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',\n  'eleven', 'twelve', 'twenty', 'hundred', 'thousand', 'million', 'dozen', 'half', 'quarter',\n  'third', 'double', 'twice', 'triple', 'percent', 'percentage', 'most', 'majority', 'minority',\n  'few', 'fewer', 'several', 'many', 'more', 'less', 'least', 'higher', 'lower', 'highest',\n  'lowest', 'increase', 'increased', 'decrease', 'decreased', 'rise', 'drop', 'than', 'versus',\n  'compared', 'because', 'cause', 'caused', 'causes', 'due', 'leads', 'result', 'results',\n  'predict', 'predicts', 'will', 'concentrated', 'concentration', 'mainly', 'mostly',\n  'dominate', 'dominates', 'majority',\n];\n\nconst FALLBACK =\n  'Weekly delay-risk list for purchase week {{week_index}} of {{n_weeks}} ' +\n  '({{week_start}} to {{week_end}}).\\n\\n' +\n  'Of {{n_orders}} orders placed in the week, {{n_flagged}} are in the top tenth of risk scores ' +\n  'and are listed in the attached file. Flagged orders by customer state: {{top_states_list}}.\\n\\n' +\n  'Recommended action: send a proactive delay notice to the customers in the attached list. ' +\n  'The review survey is sent only after delivery.';\n\n// Text without accents, for matching state names written with or without them.\nconst plain = (s) => s.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '');\n\n// The text field depends on the Gemini node version, so several paths are tried.\nconst out = $input.first().json;\nconst raw =\n  out.text ??\n  out.content?.parts?.[0]?.text ??\n  out.candidates?.[0]?.content?.parts?.[0]?.text ??\n  out.message?.content ??\n  '';\n\nfunction check(text) {\n  if (!text || !text.trim()) return 'empty text';\n  const used = [...text.matchAll(/\\{\\{\\s*([^{}]*?)\\s*\\}\\}/g)].map((m) => m[1]);\n  const unknown = used.filter((p) => !(p in values));\n  if (unknown.length) return 'unknown placeholder: ' + unknown.join(', ');\n  const missing = facts.required.filter((p) => !used.includes(p));\n  if (missing.length) return 'missing placeholder: ' + missing.join(', ');\n  const rest = plain(text.replace(/\\{\\{[^}]*\\}\\}/g, ' '));\n  if (/\\d/.test(rest)) return 'digit in text';\n  if (/[{}]/.test(rest)) return 'malformed placeholder';\n  // States: outside placeholders, only the week's leading state may be named (by code or name).\n  const named = Object.entries(facts.state_names)\n    .filter(([code, name]) => new RegExp(`\\\\b${code}\\\\b`).test(rest) ||\n      new RegExp(`\\\\b${name}\\\\b`, 'i').test(rest))\n    .map(([code]) => code)\n    // A longer name contains a shorter one (Mato Grosso do Sul contains Mato Grosso).\n    .filter((code, _, all) => !all.some((other) => other !== code &&\n      facts.state_names[other].includes(facts.state_names[code]) &&\n      new RegExp(`\\\\b${facts.state_names[other]}\\\\b`, 'i').test(rest) &&\n      !new RegExp(`\\\\b${code}\\\\b`).test(rest)));\n  const extra = named.filter((code) => code !== facts.allowed_state);\n  if (extra.length) return 'state not allowed: ' + extra.join(', ');\n  const words = rest.toLowerCase().match(/[a-z]+/g) || [];\n  const banned = [...new Set(words.filter((w) => BANNED.includes(w)))];\n  if (banned.length) return 'banned word: ' + banned.join(', ');\n  return null;\n}\n\nconst problem = check(raw);\nconst template = problem ? FALLBACK : raw.trim();\nconst body = template.replace(/\\{\\{\\s*([a-z_]+)\\s*\\}\\}/g, (_, p) => values[p]);\n\nreturn [{\n  json: {\n    llm_check: problem ? 'rejected (' + problem + '); fixed template used' : 'passed',\n    llm_raw_text: raw,\n    body,\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        0
+      ],
+      "id": "289787f5-4dd2-4c65-b0f6-1c94280989fb",
+      "name": "Check and fill"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flow A, step 5: build the email (fixed model-quality sentence, footer and CSV attachment) (D1, D2).\nconst week = $('Select week').first().json;\nconst checked = $input.first().json;\n\nconst MODEL_NOTE =\n  'Model quality: on the upstream test set, the risk model reached a PR-AUC of 0.0651 against a ' +\n  'prevalence of 0.0481, with recall close to random notices. This email demonstrates the ' +\n  'notification workflow, not reliable predictions.';\n\nconst footer = [\n  `Simulated week ${week.week_index} of ${week.n_weeks}: Olist orders from 2018 replayed with a simulated clock.`,\n  `Text check: ${checked.llm_check}.`,\n  'Source: test_risk_scores.csv, release v1.0 of olist-late-delivery-prediction.',\n].join('\\n');\n\nconst text = `${checked.body.trim()}\\n\\n${MODEL_NOTE}\\n\\n---\\n${footer}\\n`;\nconst subject = `Delay-risk list, purchase week ${week.week_start} to ${week.week_end} (simulated week ${week.week_index} of ${week.n_weeks})`;\n\n// Attachment: the flagged orders of the week, built by code, never by the language model.\nconst header = 'order_id,purchase_ts,customer_state,risk_score,weekly_risk_percentile';\nconst rows = week.flagged_orders.map((o) =>\n  [o.order_id, o.purchase_ts, o.customer_state, o.risk_score, o.weekly_risk_percentile].join(','));\nconst csv = [header, ...rows].join('\\n') + '\\n';\nconst fileName = `flagged_orders_${week.week_start}.csv`;\n\nreturn [{\n  json: { subject, text, attachment_rows: rows.length },\n  binary: {\n    attachment: {\n      data: Buffer.from(csv, 'utf8').toString('base64'),\n      mimeType: 'text/csv',\n      fileName,\n      fileExtension: 'csv',\n    },\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        0
+      ],
+      "id": "4a3fa193-0ba8-4594-bf60-e8dae084eda5",
+      "name": "Build email"
+    },
+    {
+      "parameters": {
+        "fromEmail": "you@example.com",
+        "toEmail": "you@example.com",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false,
+          "fileAttachments": "attachment"
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1696,
+        0
+      ],
+      "id": "b106bed9-56f8-4aa8-b159-7e79609ef267",
+      "name": "Send an Email",
+      "webhookId": "24d3128a-1478-400e-ba4b-3d030c711604",
+      "credentials": {
+        "smtp": {
+          "name": "Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flow A, step 7: advance the simulated clock only after the email was sent (D1).\n// The cursor is set to the number of weeks already processed, so a repeated run cannot skip a week.\nconst staticData = $getWorkflowStaticData('global');\nconst processed = $('Select week').first().json.week_index;\nstaticData.weekIndex = processed;\nreturn [{ json: { processed_week: processed, next_week: processed + 1 } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        0
+      ],
+      "id": "4c864ae4-51c4-4d7d-87f0-155f37166534",
+      "name": "Advance cursor"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Download risk file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download risk file": {
+      "main": [
+        [
+          {
+            "node": "Select week",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select week": {
+      "main": [
+        [
+          {
+            "node": "Prepare facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare facts": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft text (Gemini)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Check and fill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check and fill": {
+      "main": [
+        [
+          {
+            "node": "Build email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build email": {
+      "main": [
+        [
+          {
+            "node": "Send an Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send an Email": {
+      "main": [
+        [
+          {
+            "node": "Advance cursor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "tags": []
+}
