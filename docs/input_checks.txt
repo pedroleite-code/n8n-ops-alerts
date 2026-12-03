@@ -1,0 +1,34 @@
+Input checks for n8n-ops-alerts (D1)
+
+test_risk_scores.csv: 1,413,591 bytes, SHA-256 cc80b93a219be8d43c47ceea08f2a9fa721a7e458e5d836c7681f4472c0219bf (PASS)
+olist_processed_csv.zip: 18,290,809 bytes, SHA-256 398cd4d4551c94f0b9bb49e9689ab20e80b3fdbc28959ef6eb9f2582607d7dec (PASS)
+
+Risk file rows: 12,507
+Risk file columns: order_id, purchase_ts, purchase_week, customer_state, risk_score, notified_fixed_cutoff, weekly_risk_percentile
+order_id unique in the risk file: PASS
+Purchases from 2018-07-01 00:25:07 to 2018-08-29 15:00:37
+Fixed-cutoff notices (notified_fixed_cutoff = True): 2,581
+
+Orders matched in orders.csv by order_id: 12,507 of 12,507
+Matched orders with a delivery time: 12,507
+Matched orders with the same customer_state in both files: 12,507
+
+Purchase weeks (Monday of the week): 10
+week        orders  flagged
+2018-06-25     156       16
+2018-07-02   1,178      118
+2018-07-09     972       98
+2018-07-16   1,649      165
+2018-07-23   1,610      161
+2018-07-30   2,002      201
+2018-08-06   1,931      194
+2018-08-13   1,839      184
+2018-08-20   1,054      106
+2018-08-27     116       12
+Total       12,507    1,255
+
+Flagged orders delivered before the Monday after their purchase week: 65
+Of these, late (is_late = True in orders.csv): 0
+
+Distinct delivery days (one webhook call each): 78
+Deliveries from 2018-07-03 to 2018-10-02; largest day: 445 deliveries
