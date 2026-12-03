@@ -3,7 +3,7 @@
 Standard library only. Run from the repository root:
     python scripts/replay_deliveries.py --dry-run        # build every payload, print counts, no calls
     python scripts/replay_deliveries.py --test --day-index 1
-                                                         # one call to the n8n test URL, not logged
+                                                         # one call to the n8n test URL, separate test log
     python scripts/replay_deliveries.py --days 1         # next pending day to the production URL
     python scripts/replay_deliveries.py                  # every pending day, in date order
 

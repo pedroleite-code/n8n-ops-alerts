@@ -5,35 +5,35 @@ Decisions are written and committed before the results they govern. Each entry s
 ## D1. Scope, inputs, the two workflows and the rules for the language model
 
 - **Question:** how can a model's prediction become an automatic action that reaches the people who decide? The project shows the automation; it does not offer a reliable risk model.
-- **Inputs (downloaded by the workflows from the public release links, not committed):**
+- **Inputs (downloaded from the public release links, not committed; flow A downloads the risk file at each run, and the scripts download both files):**
   - `test_risk_scores.csv` from release `v1.0` of `olist-late-delivery-prediction` (1,413,591 bytes, SHA-256 `cc80b93a219be8d43c47ceea08f2a9fa721a7e458e5d836c7681f4472c0219bf`, upstream D9): test orders of July and August 2018 with `order_id`, `purchase_ts`, `purchase_week` (Monday of the purchase week), `customer_state`, `risk_score`, `notified_fixed_cutoff` and `weekly_risk_percentile`. It has no outcome column.
   - `orders.csv` from `olist_processed_csv.zip`, release `v1.0` of `olist-logistics-analysis` (upstream D26), used only for the real delivery time (`delivered_ts`) of the same orders.
   - Before any workflow is built, a check script downloads both files, verifies size and SHA-256, and reports the counts this project cites (orders, matches by `order_id`, weeks, flagged orders per week, delivery days). No count is cited before that check runs.
 - **Model quality, stated in every output that shows a risk score:** on the upstream test set, PR-AUC 0.0651 against a prevalence of 0.0481, with recall close to random notices (upstream D8 and D9). The workflows demonstrate the notification process, not reliable predictions.
-- **Flow A, proactive delay notice (minimum deliverable):**
+- **Flow A, proactive delay notice:**
   - Trigger: schedule. Each execution processes one purchase week of the risk file, in order, using a cursor kept in the workflow's static data. The production schedule is weekly; for the demonstration, the interval is shortened so the ten weeks run within the trial period, and the README says so.
   - Selection: the capacity rule of the upstream model, orders with `weekly_risk_percentile` above 0.9 in the processed week. The first and last weeks are partial and are processed as they are in the file.
   - Flow A never reads delivery dates or any column that exists only after the purchase.
   - Output: one email per execution (Gmail over SMTP with an app password) with a short summary and the list of selected orders as a CSV attachment built by code.
-- **Flow B, review survey triggered by delivery (first extension):**
+- **Flow B, review survey triggered by delivery:**
   - Rule: the review survey is sent only after the real delivery, never before and never from the prediction. Flow B does not use the model.
   - Trigger: webhook. A Python replay script reads the real delivery times of the orders in the risk file and calls the webhook once per delivery day, in date order, with the orders delivered that day (one execution per day, to fit the trial's execution limit).
   - The payload carries only `order_id` and `delivered_ts`. Lateness, review scores and the estimated date are never sent.
   - Flow B does not email one message per order. Each execution returns the list of surveys it would trigger, and the replay script writes them to a log.
-  - If flow B does not fit the schedule, the README describes it as designed and marks it "not implemented".
 - **Language model (Gemini API, free tier):**
   - A code node computes every number and builds a JSON with the week, the counts, the top states with their counts and the fixed model-quality sentence.
   - The model receives the JSON and writes the text with placeholders only (for example `{{n_flagged}}`, `{{top_state_1}}`). The prompt forbids digits, calculations, comparisons and causal wording.
   - A check node rejects the text if it contains any digit, any placeholder that is not in the JSON, or any word from a fixed list of number words, quantifiers and comparatives. A rejected text is replaced by a fixed template with the same placeholders, and the rejection is logged.
   - Only after the check does code replace the placeholders with the values. Every number in an email therefore comes from the code node. The model-quality sentence is fixed text from code, never generated.
   - Free-tier inputs and outputs may be used by the provider to improve its products. Only aggregated, public and anonymized Olist data is sent, and the README states this.
-- **Secrets:** the Gemini key and the Gmail app password live only in the n8n credential store. The flow B webhook URL lives only in `.env`. `.env` and raw exports are ignored by Git from the first commit. The exported workflow JSON is checked for keys, passwords and URLs with tokens before each commit.
+- **Secrets:** the Gemini key and the Gmail app password live only in the n8n credential store. The flow B webhook URL lives only in `.env`. `.env` and raw exports are ignored by Git from the first commit. The exported workflow JSON is checked for keys, passwords and URLs with tokens before each commit, and email addresses and credential, webhook and instance identifiers are removed from it.
 - **Limitations declared now:**
   - The risk file holds only orders that were later delivered (an upstream scope choice), so each week's population excludes orders never delivered.
   - Flow A runs after the purchase week closes, so some notices would reach orders already delivered. The count, and whether any of them was late, is reported by the check script.
   - The data is from 2018 and is replayed with a simulated clock.
   - n8n Cloud runs on a 14-day trial; the workflows are kept as exported JSON in this repository.
 - **License:** the data files are derived from the Olist dataset and carry CC BY-NC-SA 4.0. They are downloaded at run time and not redistributed here.
+- **Edit (2026-12-03, after an independent review):** planning labels were removed from the flow A and flow B headings, the sentence on what to do if flow B were not built was removed (flow B was built, D5), the inputs line now says which step downloads each file, and the secrets line lists everything removed from the exported JSON. No rule changed.
 
 ## D2. The language model sees the week's values; a code check limits what it may write
 
@@ -53,16 +53,18 @@ Decisions are written and committed before the results they govern. Each entry s
 - **Limit that remains:** the check still cannot tell whether a placeholder stands in the right place within a sentence; the worst case is now a wrong sentence about states, never about the counts.
 - **Timing:** written after the run, because of its result. The ten weekly emails are not re-sent. The new check was tested on the text of execution 9, which it rejects, and on hand-written texts before use.
 - **Retest (2026-12-03):** manual test runs now process a fixed test week (week 4) and never use the saved cursor, which the scheduled run left at the end of the ten weeks. In two manual runs of week 4 the model's new text passed the check; with the text of execution 9 pinned as the model's output, the check rejected it ("unknown placeholder") and the email used the fixed template with the code-written opening sentence. Scheduled runs still use the cursor, so publishing the workflow again sends nothing until the cursor is reset.
+- **Correction (2026-12-03, after an independent review):** the decision above says the model no longer receives the orders flagged. It still does: the state fact `top_state_share` is written "x of y", where y is the week's flagged total (D2). The opening sentence with the counts is always written by code, but the model can place the flagged total inside its sentence about states, so the "Limit that remains" above should read: the worst case is a wrong sentence about states, which can repeat the flagged total. In a manual run of week 4 after this decision, the model wrote "accounts for 61 of 165 of all flagged orders", which passed the check (screenshot in `docs/images/flow_a_weekly_email.png`). The workflow is not changed; the README states the limitation.
 
 ## D4. Customer notices are built by code and sent only after a person approves them
 
 - **Decision:** flow A gains a second stage. After the weekly email, the workflow advances the cursor and sends an approval request (n8n "send and wait for response", approve or decline). Only after approval does a code node build one notice per flagged order from a fixed template and send them in a single email, as a CSV attachment, to the operations inbox. A declined request ends the run with no notices.
 - **What triggers the notices:** the list of flagged orders computed by code. The text of the weekly email, which the language model writes in part, is never parsed to trigger anything.
-- **Notice text:** fixed and written by code, never by the language model. It does not say that the order will be late: it says the order is being watched, that the customer will be told if the delivery date changes, and that the review request comes only after delivery. Most flagged orders arrive on time (upstream D8: recall close to random notices), so a notice that promised a delay would be false for most customers.
+- **Notice text:** fixed and written by code, never by the language model. It does not say that the order will be late: it says the order is being watched, that the customer will be told if the delivery date changes, and that the review request comes only after delivery. On its test months the upstream model is close to random notices at its operating point, and at its fixed cutoff 5.27% of the notified orders were late (upstream README, finding 1), so a notice that promised a delay would be false for most customers.
 - **Simulation:** the Olist data has no customer names or contacts, so the notices go to the operations inbox, not to customers; the email and the README say so.
 - **Order of steps:** the cursor advances before the approval request, so a pending or declined approval never blocks or repeats the next weekly list.
 - **Timing:** written before building the second stage.
 - **Test (2026-12-03, written after the test):** in manual runs of week 4, approving the request (n8n execution 24) produced one email with 165 notices in the attached CSV; declining it (execution 25) ended the run at `Not approved`, with no notices.
+- **Edit (2026-12-03, after an independent review):** the reason in "Notice text" now cites the upstream precision at the fixed cutoff; it cited recall before. No rule changed.
 
 ## D5. Flow B: review surveys triggered by the replayed delivery events
 
