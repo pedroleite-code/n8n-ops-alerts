@@ -1,0 +1,11 @@
+Flow B replay summary (D5)
+
+figure                        expected      source         log  status
+orders replayed                  12507       12507       12507  PASS
+delivery days                       78          78          78  PASS
+first delivery day          2018-07-03  2018-07-03  2018-07-03  PASS
+last delivery day           2018-10-02  2018-10-02  2018-10-02  PASS
+largest day (deliveries)           445         445         445  PASS
+
+Distinct n8n executions in the log: 78
+Replay complete: yes

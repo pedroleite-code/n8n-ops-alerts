@@ -1,0 +1,272 @@
+{
+  "name": "Flow B - Review survey on delivery",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "flow-b-deliveries",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "2297e017-2831-4fdc-92e9-7e5f7e7c7780",
+      "name": "Webhook",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Flow B token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flow B, step 1: check the payload sent by the replay script (D5).\n// A call that fails any check is rejected as a whole: no survey is recorded.\nconst body = $input.first().json.body ?? {};\nconst { day_index, n_days, delivery_day, deliveries } = body;\n\nfunction findProblem() {\n  // A valid calendar date: the text must survive a round trip through Date (2018-02-30 does not).\n  const date = new Date(`${delivery_day}T00:00:00Z`);\n  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(String(delivery_day)) || isNaN(date) ||\n      date.toISOString().slice(0, 10) !== delivery_day) return 'delivery_day is not a valid date';\n  // The day counter decides whether the summary email is sent, so it must be consistent.\n  if (!Number.isInteger(day_index) || !Number.isInteger(n_days) || day_index < 1 || day_index > n_days)\n    return 'day_index or n_days is not valid';\n  if (!Array.isArray(deliveries) || deliveries.length === 0) return 'deliveries is empty';\n  const ids = deliveries.map((d) => d?.order_id);\n  if (ids.some((id) => typeof id !== 'string' || id === '')) return 'an order_id is missing';\n  if (new Set(ids).size !== ids.length) return 'an order_id appears twice';\n  if (deliveries.some((d) => typeof d.delivered_ts !== 'string' || d.delivered_ts.slice(0, 10) !== delivery_day))\n    return 'a delivered_ts falls on a different day than delivery_day';\n  return null;\n}\n\nconst reason = findProblem();\nreturn [{ json: reason ? { valid: false, reason } : { valid: true, day_index, n_days, delivery_day, deliveries } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "6c9a36fb-d7cb-42d0-8b29-b5de66a90f3f",
+      "name": "Check payload"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "7330ed75-a45b-4870-aead-8bb1dc700788",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        384,
+        -16
+      ],
+      "id": "a2c9d084-4088-4153-bf1a-4d2a23f2056f",
+      "name": "Valid payload?"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flow B, step 2: one review survey per delivered order, sent at the delivery time (D5).\n// No model and no risk score: the delivery event is the only trigger.\nconst p = $input.first().json;\n\nconst surveys = p.deliveries.map((d) => ({\n  order_id: d.order_id,\n  delivered_ts: d.delivered_ts,\n  survey_at: d.delivered_ts, // no waiting time is added: the data holds none\n}));\nconst isLastDay = p.day_index === p.n_days;\n\n// The summary email goes out only on the last day of the replay; totals come from the script.\nconst emailText =\n  `Delivery day ${p.delivery_day} (day ${p.day_index} of ${p.n_days}): ` +\n  `${surveys.length.toLocaleString('en-US')} review surveys triggered by delivery events.\\n\\n` +\n  'This was the last day of the replay of 2018 Olist deliveries. The replay script compares the ' +\n  'totals of all days with the input checks in docs/replay_summary.txt.\\n\\n' +\n  'Review surveys are triggered only by a real delivery, never by the delay-risk model.\\n';\n\nreturn [{\n  json: {\n    is_last_day: isLastDay,\n    email_subject: `Review surveys: delivery replay finished (day ${p.day_index} of ${p.n_days})`,\n    email_text: emailText,\n    response: {\n      status: 'accepted',\n      execution_id: $execution.id,\n      delivery_day: p.delivery_day,\n      day_index: p.day_index,\n      n_days: p.n_days,\n      n_surveys: surveys.length,\n      surveys,\n      // The response node is reached on the last day only after the email node succeeds.\n      email_sent: isLastDay,\n    },\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        608,
+        -112
+      ],
+      "id": "12af143e-7bf2-4f83-a2bd-cbffb841d128",
+      "name": "Build surveys"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "ab605096-f4d4-4fd9-910f-6f5dec751f08",
+              "leftValue": "={{ $json.is_last_day }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        832,
+        -112
+      ],
+      "id": "ebdadfd2-1364-4114-b1bc-213ec658cf60",
+      "name": "Last day?"
+    },
+    {
+      "parameters": {
+        "fromEmail": "you@example.com",
+        "toEmail": "you@example.com",
+        "subject": "={{ $json.email_subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.email_text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1056,
+        -208
+      ],
+      "id": "7355f1a6-145e-4f23-9cf9-a04c8b8d8acc",
+      "name": "Send summary",
+      "credentials": {
+        "smtp": {
+          "name": "Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($('Build surveys').first().json.response) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1344,
+        -144
+      ],
+      "id": "7252c695-d75e-4e2e-bd76-4dcbbad8d6f3",
+      "name": "Respond accepted"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'rejected', reason: $json.reason }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        80
+      ],
+      "id": "a9b30760-b94d-46c9-b890-dc0bb9422341",
+      "name": "Respond rejected"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check payload": {
+      "main": [
+        [
+          {
+            "node": "Valid payload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid payload?": {
+      "main": [
+        [
+          {
+            "node": "Build surveys",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build surveys": {
+      "main": [
+        [
+          {
+            "node": "Last day?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Last day?": {
+      "main": [
+        [
+          {
+            "node": "Send summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send summary": {
+      "main": [
+        [
+          {
+            "node": "Respond accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "tags": []
+}
