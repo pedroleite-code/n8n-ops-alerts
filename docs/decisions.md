@@ -53,3 +53,12 @@ Decisions are written and committed before the results they govern. Each entry s
 - **Limit that remains:** the check still cannot tell whether a placeholder stands in the right place within a sentence; the worst case is now a wrong sentence about states, never about the counts.
 - **Timing:** written after the run, because of its result. The ten weekly emails are not re-sent. The new check was tested on the text of execution 9, which it rejects, and on hand-written texts before use.
 - **Retest (2026-12-03):** manual test runs now process a fixed test week (week 4) and never use the saved cursor, which the scheduled run left at the end of the ten weeks. In two manual runs of week 4 the model's new text passed the check; with the text of execution 9 pinned as the model's output, the check rejected it ("unknown placeholder") and the email used the fixed template with the code-written opening sentence. Scheduled runs still use the cursor, so publishing the workflow again sends nothing until the cursor is reset.
+
+## D4. Customer notices are built by code and sent only after a person approves them
+
+- **Decision:** flow A gains a second stage. After the weekly email, the workflow advances the cursor and sends an approval request (n8n "send and wait for response", approve or decline). Only after approval does a code node build one notice per flagged order from a fixed template and send them in a single email, as a CSV attachment, to the operations inbox. A declined request ends the run with no notices.
+- **What triggers the notices:** the list of flagged orders computed by code. The text of the weekly email, which the language model writes in part, is never parsed to trigger anything.
+- **Notice text:** fixed and written by code, never by the language model. It does not say that the order will be late: it says the order is being watched, that the customer will be told if the delivery date changes, and that the review request comes only after delivery. Most flagged orders arrive on time (upstream D8: recall close to random notices), so a notice that promised a delay would be false for most customers.
+- **Simulation:** the Olist data has no customer names or contacts, so the notices go to the operations inbox, not to customers; the email and the README say so.
+- **Order of steps:** the cursor advances before the approval request, so a pending or declined approval never blocks or repeats the next weekly list.
+- **Timing:** written before building the second stage.
