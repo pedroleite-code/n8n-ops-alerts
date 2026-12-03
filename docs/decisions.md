@@ -62,3 +62,22 @@ Decisions are written and committed before the results they govern. Each entry s
 - **Simulation:** the Olist data has no customer names or contacts, so the notices go to the operations inbox, not to customers; the email and the README say so.
 - **Order of steps:** the cursor advances before the approval request, so a pending or declined approval never blocks or repeats the next weekly list.
 - **Timing:** written before building the second stage.
+
+## D5. Flow B: review surveys triggered by the replayed delivery events
+
+- **Decision:** flow B is built as designed in D1, with the rules below. It uses no model; the only event that creates a review survey is a real delivery.
+- **Trigger and access:** an n8n Webhook node (POST) protected by header authentication. The token is stored in an n8n credential and in `.env` (`N8N_FLOW_B_TOKEN`), and the replay script sends it in a request header. n8n refuses calls without the token. The workflow is published only while the replay runs and is unpublished afterwards.
+- **Payload, one call per delivery day:** `day_index`, `n_days`, `delivery_day` and `deliveries`, a list of `order_id` and `delivered_ts`. Lateness, review scores, the estimated delivery date and the risk score are never sent.
+- **Checks in the flow:** a call is rejected as a whole, with the reason in the response and no survey recorded, if `delivery_day` is not a valid date, `deliveries` is empty, an `order_id` appears twice, or any `delivered_ts` falls on a different day than `delivery_day`.
+- **Survey rule:** one survey per delivered order, with `survey_at` equal to `delivered_ts`. No waiting time is added, because the data holds none.
+- **Response and state:** each execution returns its surveys (`order_id`, `delivered_ts`, `survey_at`) and its counts. The flow keeps no state between executions.
+- **Email:** only the call with `day_index` equal to `n_days` sends an email to the operations inbox, with that day's counts and a statement that the replay has finished. Totals over all days come from the replay script, not from the flow.
+- **Replay script (`scripts/replay_deliveries.py`, standard library only):**
+  - verifies size and SHA-256 of both inputs in `data/raw/` (D1);
+  - takes the `order_id` values of the risk file and their `delivered_ts` from `orders.csv`, and groups them by delivery date;
+  - calls the webhook one day at a time, in date order, and waits for each response before the next call;
+  - `--dry-run` builds every payload and prints the counts without calling the webhook; `--days N` sends only the next N pending days, for tests;
+  - writes each accepted day to a log in `data/` (ignored by Git) and skips days already in the log, so a repeated run sends nothing twice; on an HTTP error or a rejected call it stops without logging that day;
+  - writes `docs/replay_summary.txt`, which compares the logged totals with `docs/input_checks.txt` (orders, delivery days, first and last day, largest day).
+- **Limitations declared now:** days without deliveries produce no call, so the replay is a sequence of delivery days, not a calendar. Only orders in the risk file are replayed (the scope of D1). Flow B and flow A share no state; flow B is what enforces the rule, stated in the D4 notice, that the review request comes only after delivery.
+- **Timing:** written before building flow B.
