@@ -168,6 +168,118 @@
       ],
       "id": "83409cc2-7f4f-4907-88e0-f5caf79ed470",
       "name": "Draft text (Gemini)"
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "fromEmail": "you@example.com",
+        "toEmail": "you@example.com",
+        "subject": "={{ 'Approve customer notices, purchase week ' + $('Select week').first().json.week_start }}",
+        "message": "={{ 'Purchase week ' + $('Select week').first().json.week_index + ' of 10: approve sending a proactive notice to the ' + $('Select week').first().json.n_flagged + ' flagged customers? The notice text is fixed and does not promise a delay.' }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double"
+          }
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2144,
+        0
+      ],
+      "id": "44b48615-27f3-4ace-bf3f-6add4a5b6b1d",
+      "name": "Ask approval",
+      "credentials": {
+        "smtp": {
+          "name": "Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "6987dc7a-05e1-45bb-8d88-b29ecdd13719",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2368,
+        0
+      ],
+      "id": "8cc1bdf7-d478-4a41-b119-edb0e334d0d2",
+      "name": "If approved?"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flow A, step 9: after approval, build one customer notice per flagged order from a fixed template (D4).\n// The notice is written by code, not by the language model, and does not say the order will be late.\nconst week = $('Select week').first().json;\n\nconst TEMPLATE = (o) =>\n  `Hello. We are keeping an eye on your order ${o.order_id}, placed on ${o.purchase_ts.slice(0, 10)}. ` +\n  'If its delivery date changes, we will tell you right away. You do not need to do anything. ' +\n  'We will ask for your review only after the order is delivered.';\n\n// CSV fields are quoted because the notice text contains commas and full stops.\nconst quote = (s) => `\"${String(s).replace(/\"/g, '\"\"')}\"`;\nconst header = 'order_id,purchase_ts,customer_state,notice_text';\nconst rows = week.flagged_orders.map((o) =>\n  [o.order_id, o.purchase_ts, o.customer_state, quote(TEMPLATE(o))].join(','));\nconst csv = [header, ...rows].join('\\n') + '\\n';\n\nconst example = week.flagged_orders.length ? TEMPLATE(week.flagged_orders[0]) : '(no flagged orders)';\nconst text =\n  `Approved: ${rows.length.toLocaleString('en-US')} customer notices for purchase week ${week.week_index} ` +\n  `of ${week.n_weeks} (${week.week_start} to ${week.week_end}) are in the attached file.\\n\\n` +\n  'Simulation: the Olist data has no customer contacts, so the notices are delivered to this ' +\n  'operations inbox instead of to customers.\\n\\n' +\n  `Example notice:\\n${example}\\n`;\n\nreturn [{\n  json: {\n    subject: `Customer notices ready, purchase week ${week.week_start} (simulated week ${week.week_index} of ${week.n_weeks})`,\n    text,\n    n_notices: rows.length,\n  },\n  binary: {\n    attachment: {\n      data: Buffer.from(csv, 'utf8').toString('base64'),\n      mimeType: 'text/csv',\n      fileName: `customer_notices_${week.week_start}.csv`,\n      fileExtension: 'csv',\n    },\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2592,
+        -96
+      ],
+      "id": "f0315482-382b-4a2d-aa3d-4c5480a9fb85",
+      "name": "Build notices"
+    },
+    {
+      "parameters": {
+        "fromEmail": "you@example.com",
+        "toEmail": "you@example.com",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false,
+          "fileAttachments": "attachment"
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2768,
+        -96
+      ],
+      "id": "abd48b0b-dbf5-401f-ac59-87abb6c2d194",
+      "name": "Send notices",
+      "credentials": {
+        "smtp": {
+          "name": "Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2592,
+        96
+      ],
+      "id": "bbe04983-0887-4dad-860e-f2ec03283780",
+      "name": "Not approved"
     }
   ],
   "pinData": {},
@@ -265,6 +377,57 @@
         [
           {
             "node": "Check and fill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Advance cursor": {
+      "main": [
+        [
+          {
+            "node": "Ask approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask approval": {
+      "main": [
+        [
+          {
+            "node": "If approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If approved?": {
+      "main": [
+        [
+          {
+            "node": "Build notices",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build notices": {
+      "main": [
+        [
+          {
+            "node": "Send notices",
             "type": "main",
             "index": 0
           }
