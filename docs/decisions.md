@@ -62,6 +62,7 @@ Decisions are written and committed before the results they govern. Each entry s
 - **Simulation:** the Olist data has no customer names or contacts, so the notices go to the operations inbox, not to customers; the email and the README say so.
 - **Order of steps:** the cursor advances before the approval request, so a pending or declined approval never blocks or repeats the next weekly list.
 - **Timing:** written before building the second stage.
+- **Test (2026-12-03, written after the test):** in manual runs of week 4, approving the request (n8n execution 24) produced one email with 165 notices in the attached CSV; declining it (execution 25) ended the run at `Not approved`, with no notices.
 
 ## D5. Flow B: review surveys triggered by the replayed delivery events
 
