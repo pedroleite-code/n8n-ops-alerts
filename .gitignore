@@ -1,0 +1,19 @@
+# Secrets: never commit real values (see .env.example)
+.env
+*.env
+!.env.example
+
+# Data downloaded from the upstream releases and local run outputs
+data/
+
+# Raw n8n exports before sanitizing (only sanitized JSON goes to workflows/)
+n8n_raw/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Office temp files
+~$*
